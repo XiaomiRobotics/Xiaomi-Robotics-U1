@@ -1,0 +1,160 @@
+diff --git a/vllm/v1/sample/logits_processor/builtin.py b/vllm/v1/sample/logits_processor/builtin.py
+index fc655d9..69e951c 100644
+--- a/vllm/v1/sample/logits_processor/builtin.py
++++ b/vllm/v1/sample/logits_processor/builtin.py
+@@ -9,6 +9,7 @@ from vllm import SamplingParams
+ from vllm.v1.sample.logits_processor.interface import (BatchUpdate,
+                                                        LogitsProcessor,
+                                                        MoveDirectionality)
++from vllm.v1.core.sched.batch_manager import HybridSchedulerMetadata
+ 
+ if TYPE_CHECKING:
+     from vllm.config import VllmConfig
+@@ -54,7 +55,7 @@ class MinPLogitsProcessor(LogitsProcessor):
+ 
+         needs_update = False
+         # Process added requests.
+-        for index, params, _, _ in batch_update.added:
++        for index, params, _, _, _ in batch_update.added:
+             min_p = params.min_p
+             min_p_before = self.min_p_cpu[index]
+             if min_p_before != min_p:
+@@ -245,7 +246,7 @@ def process_dict_updates(
+         return False
+ 
+     updated = False
+-    for index, params, prompt_tok_ids, output_tok_ids in batch_update.added:
++    for index, params, prompt_tok_ids, output_tok_ids, _ in batch_update.added:
+         if (state := new_state(params, prompt_tok_ids,
+                                output_tok_ids)) is not None:
+             req_entries[index] = state
+@@ -273,3 +274,129 @@ def process_dict_updates(
+                     req_entries[a_index] = b_entry
+ 
+     return updated
++
++
++class ClassifierFreeGuidanceLogitsForVisualTokenProcessor(LogitsProcessor):
++    def __init__(self, vllm_config: "VllmConfig", device: torch.device,
++                 is_pin_memory: bool):
++        self.device = device
++        self.pin_memory = is_pin_memory
++        self.visual_token_start_index = (vllm_config.additional_config or {}).get("visual_token_offset", 151854)
++
++        self.metadata: dict[int, HybridSchedulerMetadata] = {}
++        self.guidance_scale: dict[int, float] = {}
++        # CFG decay parameters
++        self.cfg_min: dict[int, float] = {}
++        self.cfg_decay_type: dict[int, str] = {}
++        self.cfg_total_images: dict[int, int] = {}
++        self.activated = False
++
++    def _compute_cfg_scale(self, index: int) -> float:
++        """Compute effective guidance scale with optional decay based on img_step."""
++        cfg_max = self.guidance_scale.get(index, 1.0)
++        decay_type = self.cfg_decay_type.get(index, "none")
++        if decay_type == "none":
++            return cfg_max
++
++        cfg_min = self.cfg_min.get(index, 1.0)
++        total = max(self.cfg_total_images.get(index, 1), 1)
++        step = self.metadata[index].img_step  # 0-indexed, incremented after each image
++
++        if total <= 1:
++            return cfg_max
++
++        progress = min(step / (total - 1), 1.0)  # clamp to [0, 1]
++
++        if decay_type == "linear":
++            return cfg_max - (cfg_max - cfg_min) * progress
++        elif decay_type == "cosine":
++            import math
++            return cfg_min + 0.5 * (cfg_max - cfg_min) * (1 + math.cos(math.pi * progress))
++        else:
++            return cfg_max
++
++    def update_state(self, batch_update: Optional[BatchUpdate]):
++        # Apply the batch changes in the order of the BatchUpdate contract:
++        # removed, added, then the per-step metadata (`updated`, indexed like
++        # `added`, i.e. before the batch is condensed), and `moved` last.
++        # Applying `updated` after `moved` re-created entries at the pre-move
++        # indices; the processor then held more entries than logits rows and
++        # apply() skipped CFG and forced tokens until the server restarted.
++        if not batch_update:
++            return
++
++        for index in batch_update.removed:
++            self._drop(index)
++
++        for index, params, _, _, metadata in batch_update.added:
++            self._drop(index)  # an added request may reuse a freed slot
++            guidance_scale = params.extra_args.get("guidance_scale", None)
++            if metadata is None or guidance_scale is None:
++                continue
++            self.activated = True
++            self.metadata[index] = metadata
++            self.guidance_scale[index] = guidance_scale
++            self.cfg_min[index] = params.extra_args.get("cfg_min", 1.0)
++            self.cfg_decay_type[index] = params.extra_args.get("cfg_decay", "none")
++            self.cfg_total_images[index] = params.extra_args.get("cfg_total_images", 1)
++
++        for index, params, metadata in batch_update.updated:
++            if index in self.metadata:  # only requests this processor tracks
++                self.metadata[index] = metadata
++
++        for i1, i2, direct in batch_update.moved:
++            for table in self._tables():
++                a, b = table.pop(i1, None), table.pop(i2, None)
++                if a is not None:
++                    table[i2] = a
++                if direct == MoveDirectionality.SWAP and b is not None:
++                    table[i1] = b
++
++    def _tables(self):
++        return (self.metadata, self.guidance_scale, self.cfg_min, self.cfg_decay_type, self.cfg_total_images)
++
++    def _drop(self, index: int):
++        for table in self._tables():
++            table.pop(index, None)
++
++    def is_argmax_invariant(self) -> bool:
++        return True
++
++    def apply(self, logits):
++
++        if not self.metadata:
++            return logits
++
++        indices = list(self.metadata.keys())
++        if logits.shape[0] != len(indices) or logits.shape[0] % 2 != 0:
++            return logits
++
++        for i in range(0, len(indices), 2):
++            format_token_ids = self.metadata[i].format_token_ids
++            in_visual = self.metadata[i].in_visual
++            in_image = self.metadata[i].in_image
++            if len(format_token_ids) > 0:
++                mask = torch.ones_like(logits[i], dtype=torch.bool)
++                mask[format_token_ids] = False
++                logits[i].masked_fill_(mask, float("-inf"))
++            elif in_image and in_visual:
++                effective_scale = self._compute_cfg_scale(i)
++                cond_logits = torch.nn.functional.log_softmax(logits[i], dim=-1)
++                uncond_logits = torch.nn.functional.log_softmax(logits[i+1], dim=-1)
++                guided_logits = uncond_logits + effective_scale * (cond_logits - uncond_logits)
++                logits[i] = guided_logits
++                # logits[i+1] = guided_logits
++                mask = torch.ones_like(logits[i], dtype=torch.bool)
++                mask[self.visual_token_start_index:] = False
++                logits[i].masked_fill_(mask, float("-inf"))
++            elif in_image and not in_visual:
++                top1_idx = torch.argmax(logits[i], dim=-1, keepdim=True)
++                mask = torch.ones_like(logits[i], dtype=torch.bool)
++                mask.scatter_(dim=-1, index=top1_idx, value=False)
++                logits[i].masked_fill_(mask, float("-inf"))
++            elif not in_image and not in_visual:
++                mask = torch.ones_like(logits[i], dtype=torch.bool)
++                mask[:self.visual_token_start_index] = False
++                logits[i].masked_fill_(mask, float("-inf"))
++
++        return logits

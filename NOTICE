@@ -1,0 +1,12 @@
+Xiaomi-Robotics-U1
+Copyright 2026 Xiaomi Robotics
+
+This product includes software derived from the following projects:
+
+* Emu3.5 (BAAI), Apache License 2.0 — https://github.com/baaivision/Emu3.5
+  - src/xr_u1/models/tokenization_u1.py: tiktoken tokenizer (rewritten; special tokens generated in code)
+  - src/xr_u1/models/vision_tokenizer.py: IBQ vision tokenizer (inference-only port)
+  - src/xr_u1/vllm/patches/*.patch: classifier-free guidance scheduling and logits processing for vLLM
+* vLLM (vLLM project), Apache License 2.0 — https://github.com/vllm-project/vllm
+  - src/xr_u1/vllm/patches/*.patch modify vLLM 0.11.0 source files
+* three.js, MIT License — src/xr_u1/serve/web/vendor/three (see LICENSE in that directory)

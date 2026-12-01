@@ -1,0 +1,161 @@
+diff --git a/vllm/v1/worker/gpu_model_runner.py b/vllm/v1/worker/gpu_model_runner.py
+index a438c77..ceab9b1 100644
+--- a/vllm/v1/worker/gpu_model_runner.py
++++ b/vllm/v1/worker/gpu_model_runner.py
+@@ -99,6 +99,7 @@ from vllm.v1.spec_decode.metadata import SpecDecodeMetadata
+ from vllm.v1.spec_decode.ngram_proposer import NgramProposer
+ from vllm.v1.structured_output.utils import apply_grammar_bitmask
+ from vllm.v1.utils import CpuGpuBuffer, record_function_or_nullcontext
++from vllm.v1.worker import xr_u1_scanar
+ from vllm.v1.worker.gpu_input_batch import CachedRequestState, InputBatch
+ from vllm.v1.worker.gpu_ubatch_wrapper import UBatchWrapper
+ from vllm.v1.worker.kv_connector_model_runner_mixin import (
+@@ -126,6 +127,7 @@ PerLayerAttnMetadata: TypeAlias = Union[list[AttnMetadataDict],
+                                         AttnMetadataDict]
+ 
+ 
++
+ # Wrapper for ModelRunnerOutput to support overlapped execution.
+ class AsyncGPUModelRunnerOutput(AsyncModelRunnerOutput):
+ 
+@@ -407,6 +409,7 @@ class GPUModelRunner(LoRAModelRunnerMixin, KVConnectorModelRunnerMixin):
+         self.shared_kv_cache_layers: dict[str, str] = {}
+         self.kv_sharing_fast_prefill_eligible_layers: set[str] = set()
+ 
++        self._xr_u1_scanar = xr_u1_scanar.enabled(self)
+         self.kv_sharing_fast_prefill_logits_indices = None
+         if self.cache_config.kv_sharing_fast_prefill:
+             self.kv_sharing_fast_prefill_logits_indices = torch.zeros(
+@@ -570,6 +573,7 @@ class GPUModelRunner(LoRAModelRunnerMixin, KVConnectorModelRunnerMixin):
+             req_id = new_req_data.req_id
+             sampling_params = new_req_data.sampling_params
+             pooling_params = new_req_data.pooling_params
++            hybrid_metadata = new_req_data.hybrid_metadata
+ 
+             if sampling_params and \
+                 sampling_params.sampling_type == SamplingType.RANDOM_SEED:
+@@ -599,6 +603,7 @@ class GPUModelRunner(LoRAModelRunnerMixin, KVConnectorModelRunnerMixin):
+                 num_computed_tokens=new_req_data.num_computed_tokens,
+                 output_token_ids=[],
+                 lora_request=new_req_data.lora_request,
++                hybrid_metadata=hybrid_metadata,
+             )
+             self.requests[req_id] = req_state
+ 
+@@ -616,25 +621,28 @@ class GPUModelRunner(LoRAModelRunnerMixin, KVConnectorModelRunnerMixin):
+             num_computed_tokens = req_data.num_computed_tokens[i]
+             new_block_ids = req_data.new_block_ids[i]
+             resumed_from_preemption = req_data.resumed_from_preemption[i]
++            req_state.sampling_params = req_data.sampling_params[i]
++            req_state.hybrid_metadata = req_data.hybrid_metadata[i]
+ 
+             # Update the cached states.
+             req_state.num_computed_tokens = num_computed_tokens
+ 
+-            if not is_last_rank:
+-                # When using PP, the scheduler sends the sampled tokens back,
+-                # because there's no direct communication between the first-
+-                # stage worker and the last-stage worker.
+-                new_token_ids = req_data.new_token_ids[i]
+-                # Add the sampled token(s) from the previous step (if any).
+-                # This doesn't include "unverified" tokens like spec tokens.
+-                num_new_tokens = (num_computed_tokens + len(new_token_ids) -
+-                                  req_state.num_tokens)
+-                if num_new_tokens == 1:
+-                    # Avoid slicing list in most common case.
+-                    req_state.output_token_ids.append(new_token_ids[-1])
+-                elif num_new_tokens > 0:
+-                    req_state.output_token_ids.extend(
+-                        new_token_ids[-num_new_tokens:])
++            # NOTE(xr_u1): CFG pairs need token ids from the scheduler output on every rank
++            # if not is_last_rank:
++            # When using PP, the scheduler sends the sampled tokens back,
++            # because there's no direct communication between the first-
++            # stage worker and the last-stage worker.
++            new_token_ids = req_data.new_token_ids[i]
++            # Add the sampled token(s) from the previous step (if any).
++            # This doesn't include "unverified" tokens like spec tokens.
++            num_new_tokens = (num_computed_tokens + len(new_token_ids) -
++                                req_state.num_tokens)
++            if num_new_tokens == 1:
++                # Avoid slicing list in most common case.
++                req_state.output_token_ids.append(new_token_ids[-1])
++            elif num_new_tokens > 0:
++                req_state.output_token_ids.extend(
++                    new_token_ids[-num_new_tokens:])
+ 
+             # Update the block IDs.
+             if not resumed_from_preemption:
+@@ -664,18 +672,30 @@ class GPUModelRunner(LoRAModelRunnerMixin, KVConnectorModelRunnerMixin):
+                 self.input_batch.block_table.append_row(
+                     new_block_ids, req_index)
+ 
++            if req_data.hybrid_metadata is not None:
++                self.input_batch.batch_update_builder.updated.append(
++                    (req_index, req_state.sampling_params, req_state.hybrid_metadata))
++
+             # For the last rank, we don't need to update the token_ids_cpu
+             # because the sampled tokens are already cached.
+-            if not is_last_rank:
+-                # Add new_token_ids to token_ids_cpu.
+-                start_token_index = num_computed_tokens
+-                end_token_index = num_computed_tokens + len(new_token_ids)
+-                self.input_batch.token_ids_cpu[
+-                    req_index,
+-                    start_token_index:end_token_index] = new_token_ids
+-                self.input_batch.num_tokens_no_spec[
+-                    req_index] = end_token_index
+-                self.input_batch.num_tokens[req_index] = end_token_index
++            # NOTE(xr_u1): CFG pairs need token ids from the scheduler output on every rank
++            # if not is_last_rank:
++            # Add new_token_ids to token_ids_cpu.
++            start_token_index = num_computed_tokens
++            end_token_index = num_computed_tokens + len(new_token_ids)
++            self.input_batch.token_ids_cpu[
++                req_index,
++                start_token_index:end_token_index] = new_token_ids
++            self.input_batch.num_tokens_no_spec[
++                req_index] = end_token_index
++            self.input_batch.num_tokens[req_index] = end_token_index
++            # NOTE(xr_u1): text and visual tokens use different top-k / top-p / temperature
++            self.input_batch.top_k_cpu[req_index] = req_state.sampling_params.top_k
++            self.input_batch.top_p_cpu[req_index] = req_state.sampling_params.top_p
++            self.input_batch.temperature_cpu[req_index] = req_state.sampling_params.temperature
++            self.input_batch.top_k[req_index] = req_state.sampling_params.top_k
++            self.input_batch.top_p[req_index] = req_state.sampling_params.top_p
++            self.input_batch.temperature[req_index] = req_state.sampling_params.temperature
+ 
+             # Add spec_token_ids to token_ids_cpu.
+             spec_token_ids = (
+@@ -968,6 +988,10 @@ class GPUModelRunner(LoRAModelRunnerMixin, KVConnectorModelRunnerMixin):
+         if self.uses_mrope:
+             self._calc_mrope_positions(scheduler_output)
+ 
++        # xr_u1 ScanAR: row-0 ids for commit steps (before the ids are gathered).
++        if self._xr_u1_scanar:
++            xr_u1_scanar.prepare_commit_tokens(self, req_ids, num_scheduled_tokens)
++
+         # Get token indices.
+         # E.g., [0, 1, 0, 1, 2, 3, 4, 0, 1, 2]
+         # -> [0, 1, M, M + 1, M + 2, M + 3, M + 4, 2 * M, 2 * M + 1, 2 * M + 2]
+@@ -1091,6 +1115,9 @@ class GPUModelRunner(LoRAModelRunnerMixin, KVConnectorModelRunnerMixin):
+                 non_blocking=True)
+         else:
+             # Common case (1D positions)
++            # xr_u1 ScanAR: commit / uncond positions (after ids and slots were computed).
++            if self._xr_u1_scanar:
++                xr_u1_scanar.prepare_step(self, req_ids, num_scheduled_tokens, cu_num_tokens, positions_np)
+             self.positions.copy_to_gpu(total_num_scheduled_tokens)
+ 
+         use_spec_decode = len(
+@@ -2414,6 +2441,10 @@ class GPUModelRunner(LoRAModelRunnerMixin, KVConnectorModelRunnerMixin):
+                                        logits, hidden_states,
+                                        num_scheduled_tokens)
+ 
++        if self._xr_u1_scanar:
++            xr_u1_scanar.override_samples(self, hidden_states, valid_sampled_token_ids)
++            xr_u1_scanar.clear()
++
+         if (self.speculative_config and not use_padded_batch_for_eagle
+                 and input_fits_in_drafter):
+             # ngram and other speculative decoding methods use the sampled

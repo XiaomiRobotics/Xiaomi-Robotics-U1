@@ -1,0 +1,230 @@
+diff --git a/vllm/v1/worker/xr_u1_scanar.py b/vllm/v1/worker/xr_u1_scanar.py
+new file mode 100644
+index 0000000..ee61d64
+--- /dev/null
++++ b/vllm/v1/worker/xr_u1_scanar.py
+@@ -0,0 +1,224 @@
++# SPDX-License-Identifier: Apache-2.0
++"""ScanAR row-parallel decoding for Xiaomi-Robotics-U1 (added by the xr_u1 patch set).
++
++The scheduler (batch_manager / batch_scheduler) marks what the next step of a request feeds:
++
++    mode 1 (commit)  [EOL after row 0] + a re-encoding of row 0 at row 0's positions. The re-encoding
++                     attends to the image prefix (everything before row 0) and to itself, writes into KV
++                     slots that the next step overwrites, and is rolled back by the scheduler. Its hidden
++                     states predict row 1.
++    mode 2 (row)     [row r, EOL/EOI]. Row tokens attend to everything before the row and to the whole row
++                     (not the trailing control token). Their hidden states predict row r + 1.
++
++This module (1) writes the row-0 token ids for commit steps, (2) fixes positions, (3) re-runs attention
++for those query rows with the ScanAR visibility, and (4) samples the next row with classifier-free
++guidance for each cond / uncond request pair.
++"""
++from __future__ import annotations
++
++from dataclasses import dataclass
++from typing import Optional
++
++import numpy as np
++import torch
++
++COMMIT, ROW = 1, 2
++
++
++@dataclass
++class _Group:
++    q_idx: torch.Tensor  # [N] query rows in the flattened batch
++    cu_q: torch.Tensor  # [G + 1]
++    seq_k: torch.Tensor  # [G] visible cached keys (prefix length)
++    req_idx: torch.Tensor  # [G] rows of the block table
++    max_q: int
++    max_k: int
++
++
++@dataclass
++class _Step:
++    row: Optional[_Group]
++    commit: Optional[_Group]
++    sample: list  # (cond_idx, uncond_idx or None, cond_q0, uncond_q0, width, control, req_id)
++
++
++_CTX: Optional[_Step] = None
++
++
++def enabled(runner) -> bool:
++    return bool((runner.vllm_config.additional_config or {}).get("scanar", False))
++
++
++def _md(runner, req_id):
++    st = runner.requests.get(req_id)
++    return None if st is None else getattr(st, "hybrid_metadata", None)
++
++
++def prepare_commit_tokens(runner, req_ids, num_scheduled) -> None:
++    """Before input ids are gathered: put row 0's ids after the EOL of commit steps."""
++    tok = runner.input_batch.token_ids_cpu
++    nc = runner.input_batch.num_computed_tokens_cpu
++    for i, rid in enumerate(req_ids):
++        md = _md(runner, rid)
++        if md is None or md.scanar_mode != COMMIT:
++            continue
++        w, r0 = md.scanar_width, md.scanar_row0_start
++        start = int(nc[i]) + 1
++        tok[i, start:start + w] = tok[i, r0:r0 + w]
++
++
++def _uncond_shift(runner, rid):
++    """Piecewise position offsets of an uncond request: ([cut, ...], [shift, ...]) or None.
++
++    ``uncond_position_shift`` is [[cut, shift], ...] (or one flat [cut, shift]): position p becomes
++    p + shift of the last segment whose cut <= p.
++    """
++    if not rid.startswith("1_"):
++        return None
++    st = runner.requests.get(rid)
++    sh = (st.sampling_params.extra_args or {}).get("uncond_position_shift") if st and st.sampling_params else None
++    if not sh:
++        return None
++    segs = [sh] if not isinstance(sh[0], (list, tuple)) else sh
++    return (np.array([int(c) for c, _ in segs], dtype=np.int64), np.array([int(d) for _, d in segs], dtype=np.int64))
++
++
++def _apply_shift(pos, shift):
++    k = np.searchsorted(shift[0], pos, side="right") - 1
++    return pos + np.where(k >= 0, shift[1][np.maximum(k, 0)], 0)
++
++
++def prepare_step(runner, req_ids, num_scheduled: np.ndarray, cu_num_tokens: np.ndarray,
++                 positions_np: np.ndarray) -> None:
++    """After input ids are gathered, before positions go to the GPU."""
++    global _CTX
++    _CTX = None
++    nc = runner.input_batch.num_computed_tokens_cpu
++    rows = {COMMIT: [], ROW: []}
++    pending = []  # (cond_idx, cond_q0, width, control, req_id)
++    q0_of = {}  # req_id -> first query row whose hidden states predict the next row
++    for i, rid in enumerate(req_ids):
++        n = int(num_scheduled[i])
++        start = int(cu_num_tokens[i]) - n
++        shift = _uncond_shift(runner, rid)
++        if shift is not None:
++            positions_np[start:start + n] = _apply_shift(positions_np[start:start + n], shift)
++        md = _md(runner, rid)
++        if md is None or md.scanar_mode not in (COMMIT, ROW):
++            continue
++        w = md.scanar_width
++        if md.scanar_mode == COMMIT:
++            if n != w + 1:
++                continue
++            pos = md.scanar_row0_start + np.arange(w)
++            if shift is not None:
++                pos = _apply_shift(pos, shift)
++            positions_np[start + 1:start + 1 + w] = pos
++            rows[COMMIT].append((start + 1, w, i, md.scanar_row0_start))
++            q0 = start + 1
++        else:
++            if n != w + 1:
++                continue
++            rows[ROW].append((start, w, i, int(nc[i]) + w))
++            q0 = start
++        q0_of[rid] = (i, q0)
++        if md.scanar_next_control >= 0 and rid.startswith("0_"):
++            pending.append((i, q0, w, md.scanar_next_control, rid))
++    sample = []
++    for i, q0, w, control, rid in pending:
++        mate = q0_of.get("1_" + rid[2:])
++        sample.append((i, mate[0] if mate else None, q0, mate[1] if mate else None, w, control, rid))
++    dev = runner.device
++
++    def group(items):
++        if not items:
++            return None
++        q_idx = np.concatenate([np.arange(s, s + w) for s, w, _, _ in items])
++        cu = np.cumsum([0] + [w for _, w, _, _ in items])
++        return _Group(torch.from_numpy(q_idx).to(dev, non_blocking=True),
++                      torch.tensor(cu, dtype=torch.int32, device=dev),
++                      torch.tensor([k for *_, k in items], dtype=torch.int32, device=dev),
++                      torch.tensor([r for _, _, r, _ in items], dtype=torch.long, device=dev),
++                      max(w for _, w, _, _ in items), max(k for *_, k in items))
++
++    if rows[COMMIT] or rows[ROW] or sample:
++        _CTX = _Step(group(rows[ROW]), group(rows[COMMIT]), sample)
++
++
++def clear() -> None:
++    global _CTX
++    _CTX = None
++
++
++def attention_fixup(impl, layer, query, key, value, key_cache, value_cache, output, md) -> None:
++    """Recompute attention for ScanAR query rows (called by FlashAttentionImpl after the causal pass)."""
++    if _CTX is None:
++        return
++    from vllm.attention.ops.merge_attn_states import merge_attn_states
++    from vllm.vllm_flash_attn import flash_attn_varlen_func
++
++    def paged(g: _Group, return_lse: bool):
++        return flash_attn_varlen_func(
++            q=query[g.q_idx], k=key_cache, v=value_cache, cu_seqlens_q=g.cu_q, max_seqlen_q=g.max_q,
++            seqused_k=g.seq_k, max_seqlen_k=max(g.max_k, 1), softmax_scale=impl.scale, causal=False,
++            block_table=md.block_table[g.req_idx], fa_version=impl.vllm_flash_attn_version,
++            return_softmax_lse=return_lse)
++
++    g = _CTX.row
++    if g is not None:
++        output[g.q_idx] = paged(g, False).to(output.dtype)
++    g = _CTX.commit
++    if g is not None:
++        pre, pre_lse = paged(g, True)
++        own, own_lse = flash_attn_varlen_func(
++            q=query[g.q_idx], k=key[g.q_idx], v=value[g.q_idx], cu_seqlens_q=g.cu_q, cu_seqlens_k=g.cu_q,
++            max_seqlen_q=g.max_q, max_seqlen_k=g.max_q, softmax_scale=impl.scale, causal=False,
++            fa_version=impl.vllm_flash_attn_version, return_softmax_lse=True)
++        merged = torch.empty_like(pre)
++        merge_attn_states(merged, pre, pre_lse.contiguous(), own, own_lse.contiguous())
++        output[g.q_idx] = merged.to(output.dtype)
++
++
++_GEN: Optional[torch.Generator] = None
++
++
++def override_samples(runner, hidden_states: torch.Tensor, valid_sampled_token_ids: list) -> None:
++    """Replace the sampled token of ScanAR row / commit steps with a full next row (+ control token)."""
++    global _GEN
++    if _CTX is None or not _CTX.sample:
++        return
++    offset = int((runner.vllm_config.additional_config or {}).get("visual_token_offset", 151854))
++    if _GEN is None:
++        _GEN = torch.Generator(device=hidden_states.device)
++        _GEN.manual_seed(int(runner.vllm_config.model_config.seed or 0))
++    for cond_i, unc_i, q0, uq0, w, control, rid in _CTX.sample:
++        logits = runner.model.compute_logits(hidden_states[q0:q0 + w])
++        if logits is None:  # not the last pipeline rank
++            return
++        logits = logits[:, offset:].float()
++        extra = runner.requests[rid].sampling_params.extra_args or {}
++        if unc_i is not None:
++            ul = runner.model.compute_logits(hidden_states[uq0:uq0 + w])[:, offset:].float()
++            scale = float(extra.get("guidance_scale", 1.0))
++            logits = ul + scale * (logits - ul)
++        row = _sample(logits, float(extra.get("visual_temperature", 1.0)), int(extra.get("visual_top_k", 0) or 0),
++                      float(extra.get("visual_top_p", 1.0)), _GEN) + offset
++        toks = row.tolist() + [int(control)]
++        valid_sampled_token_ids[cond_i] = list(toks)
++        if unc_i is not None:
++            valid_sampled_token_ids[unc_i] = list(toks)
++
++
++def _sample(logits: torch.Tensor, temperature: float, top_k: int, top_p: float, gen) -> torch.Tensor:
++    if temperature <= 0:
++        return logits.argmax(-1)
++    logits = logits / temperature
++    if 0 < top_k < logits.shape[-1]:
++        vals, idx = logits.topk(top_k, dim=-1)
++    else:
++        vals, idx = logits.sort(dim=-1, descending=True)
++    if top_p < 1.0:
++        p = vals.softmax(-1)
++        vals = vals.masked_fill(p.cumsum(-1) - p > top_p, float("-inf"))
++    choice = torch.multinomial(vals.softmax(-1), 1, generator=gen)
++    return idx.gather(-1, choice).squeeze(-1)

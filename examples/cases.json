@@ -1,0 +1,35 @@
+{
+  "t2i": [
+    {"id": "t2i_cat", "prompt": "An orange cat sunbathing on a windowsill, with a potted plant beside it", "aspect_ratio": "1:1", "image_area": 1048576},
+    {"id": "t2i_street", "prompt": "A cyberpunk street on a rainy night, neon signs reflected in the puddles, a taxi with glowing tail lights in the distance", "aspect_ratio": "16:9", "image_area": 1048576},
+    {"id": "t2i_poster", "prompt": "A minimalist product poster: a white ceramic coffee cup on a light gray countertop, soft side light, plenty of empty space", "aspect_ratio": "4:3", "image_area": 262144},
+    {"id": "t2i_nook", "prompt": "A cozy reading nook with a cushioned window seat, a stack of old books and a knitted blanket, soft morning light", "aspect_ratio": "3:4", "image_area": 262144},
+    {"id": "t2i_robot_kitchen", "prompt": "A white two-armed robot folding laundry in a bright Scandinavian living room, photorealistic", "aspect_ratio": null}
+  ],
+  "x2i": [
+    {"id": "x2i_marble", "prompt": "Make the tabletop white marble.", "images": ["g1_white_table_head.jpg"]},
+    {"id": "x2i_sunset", "prompt": "Change the lighting of the whole scene to warm evening sunset light.", "images": ["arx_office_head.jpg"]},
+    {"id": "x2i_remove_box", "prompt": "Remove the cardboard box from the table.", "images": ["arx_office_head.jpg"]},
+    {"id": "x2i_oak_floor", "prompt": "Replace the dark floor with light oak flooring.", "images": ["g1_wood_table_head.jpg"]},
+    {"id": "x2i_checkered", "prompt": "Change the floral tablecloth to a red and white checkered tablecloth.", "images": ["g2_floral_table_head.jpg"]}
+  ],
+  "scene_gen": [
+    {"id": "gen_g1_kitchen", "arm": "AgiBot G1", "pose_id": "agibot_01",
+     "scene": "Workspace: A light wooden kitchen counter with a smooth matte surface and faint straight grain.\nObjects: A red ceramic bowl sits at the center of the workspace. Two green apples lie to the left of the bowl. A stainless steel spoon rests near the right edge of the workspace. A folded white napkin lies behind the bowl.\nLighting: Warm overhead ceiling light falls on the counter and casts soft shadows beneath the objects.\nBackground: A plain off-white wall with a dark wooden cabinet in the distance."},
+    {"id": "gen_g2_supermarket", "arm": "AgiBot G2", "pose_id": "geniesim_01",
+     "scene": "Workspace: A gray metal shopping cart platform with a flat perforated surface.\nObjects: Two white cartons of milk stand upright near the left side of the workspace. A mesh bag of bright oranges lies near the center of the workspace. A blue box of cereal rests near the right edge of the workspace.\nLighting: Bright white fluorescent ceiling light evenly illuminates the workspace with faint shadows.\nBackground: Tall supermarket shelves stocked with colorful packaged goods line both sides of a polished aisle floor."},
+    {"id": "gen_arx_office", "arm": "ARX Robot", "pose_id": "mibot_01",
+     "scene": "Workspace: A light birch office desk with a smooth laminated top.\nObjects: A silver laptop sits open near the back of the workspace. A white ceramic mug stands near the right edge of the workspace. Three ballpoint pens lie side by side near the front of the workspace. A small green potted succulent sits near the left corner of the workspace.\nLighting: Cool white light from ceiling panels falls evenly across the desk.\nBackground: A large window behind the desk shows a city skyline at night with lit office towers."},
+    {"id": "gen_aloha_bakery", "arm": "AgileX Aloha", "pose_id": "robocoin_01",
+     "scene": "Workspace: The workspace is a large round wooden carving board in a kitchen. Its surface is thick acacia with warm reddish streaks and a sanded, oiled texture.\nObjects: The small glass jar of pickles stands near the left edge of the workspace with a round clear body and a silver lid. A pair of stainless steel serving tongs lies near the right side of the workspace with a flat scalloped head. The ceramic ramekin sits at the center of the workspace with a shallow open bowl and a cream glaze. A sourdough bread roll rests near the back edge of the workspace with a brown blistered crust and a round shape.\nLighting: Under-cabinet kitchen lighting casts cool white light from above and slightly behind the workspace. It produces strong front shadows and bright highlights on the glass jar and ramekin.\nBackground: A white subway tile backsplash runs across the wall behind the workspace. Stainless steel appliances are visible in the distance."},
+    {"id": "gen_g1_toys", "arm": "AgiBot G1", "pose_id": "agibot_05",
+     "scene": "Workspace: The workspace is a pale blond wooden toy storage bench lid with a smooth matte finish. It shows faint straight grain and a slightly beveled edge.\nObjects: A small yellow rubber duck sits near the center of the workspace with soft rounded contours and a small orange beak. A set of brightly colored wooden blocks lies clustered on the left side of the workspace. A red plastic stacking cup sits upright near the far right corner of the workspace with a glossy rim. A blue wooden toy car lies flat near the back edge of the workspace.\nLighting: Soft warm daylight enters through a nearby window and falls gently across the workspace.\nBackground: A pastel yellow wall with crayon drawings taped to it. A low bookshelf filled with picture books stands to the left."}
+  ],
+  "scene_edit": [
+    {"id": "edit_replace_towel", "type": "replace", "instruction": "Replace the gray towel with a yellow sponge.", "scene": "g1_white_table"},
+    {"id": "edit_transfer_marble", "type": "transfer", "instruction": "Change the material and color of the wooden tabletop to black marble, keeping its shape, size and position as in the input.", "scene": "g1_wood_table"},
+    {"id": "edit_add_duck", "type": "add", "instruction": "Add a yellow rubber duck on the white table.", "scene": "g1_white_table"},
+    {"id": "edit_remove_marker", "type": "remove", "instruction": "Remove the purple marker.", "scene": "g2_floral_table"},
+    {"id": "edit_move_container", "type": "move", "instruction": "Move the plastic food container 10 cm left.", "scene": "g1_wood_table"}
+  ]
+}

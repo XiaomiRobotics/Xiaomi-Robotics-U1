@@ -1,0 +1,6 @@
+# Open-data blend built by scripts/prepare_data.py (see guides/training.md, "Training on open data").
+#   t2i: jackyhate/text-to-image-2M, data_1024_10K (MIT), 1024x1024 targets
+#   x2i: TIGER-Lab/OmniEdit-Filtered-1.2M, first two train shards (MIT), 512x512 inputs and targets
+datasets:
+  - {path: data/open/t2i, weight: 1.0}
+  - {path: data/open/x2i, weight: 1.0}

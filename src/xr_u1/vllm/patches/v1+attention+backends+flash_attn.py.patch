@@ -1,0 +1,23 @@
+diff --git a/vllm/v1/attention/backends/flash_attn.py b/vllm/v1/attention/backends/flash_attn.py
+index f0770f7..a795788 100644
+--- a/vllm/v1/attention/backends/flash_attn.py
++++ b/vllm/v1/attention/backends/flash_attn.py
+@@ -29,6 +29,7 @@ from vllm.v1.attention.backends.utils import (AttentionCGSupport,
+                                               AttentionMetadataBuilder,
+                                               CommonAttentionMetadata,
+                                               get_kv_cache_layout)
++from vllm.v1.worker import xr_u1_scanar
+ from vllm.v1.kv_cache_interface import AttentionSpec
+ 
+ logger = init_logger(__name__)
+@@ -546,6 +547,10 @@ class FlashAttentionImpl(AttentionImpl):
+                 num_splits=attn_metadata.max_num_splits,
+                 s_aux=self.sinks,
+             )
++            # xr_u1 ScanAR: in-row / commit attention for the marked query rows.
++            if xr_u1_scanar._CTX is not None:
++                xr_u1_scanar.attention_fixup(self, layer, query, key, value, key_cache, value_cache,
++                                             output, attn_metadata)
+             return output
+ 
+         # Cascade attention (rare case).

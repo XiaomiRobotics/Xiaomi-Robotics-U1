@@ -1,0 +1,6 @@
+# Weighted blend of Megatron indexed datasets (.bin/.idx). `path` is a directory of pairs or one prefix.
+# Every record holds one sample: <|extra_203|> prompt <|extra_100|> target <|extra_101|><|extra_204|>,
+# images already expanded to visual tokens, right-padded with <|endoftext|>.
+datasets:
+  - {path: /path/to/scene_edit/packed_8k, weight: 3.0}
+  - {path: /path/to/scene_gen/packed_8k, weight: 1.0}

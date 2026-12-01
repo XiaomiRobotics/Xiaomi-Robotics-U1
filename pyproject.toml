@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xiaomi-robotics-u1"
+version = "0.1.0"
+description = "Xiaomi-Robotics-U1: AR and ScanAR world models for robot vision data (inference, FSDP training, web service)"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.8,<2.9",
+    "transformers>=4.57,<4.58",
+    "tiktoken>=0.7",
+    "safetensors>=0.4",
+    "huggingface_hub",
+    "accelerate",
+    "pillow",
+    "numpy",
+]
+
+[project.optional-dependencies]
+vllm = ["vllm==0.11.0"]
+train = ["pyyaml", "datasets"]
+serve = ["fastapi>=0.110", "uvicorn[standard]", "requests", "pyyaml"]
+dev = ["pytest", "httpx"]
+
+[project.scripts]
+xr-u1-generate = "xr_u1.cli:main"
+xr-u1-serve = "xr_u1.serve.backend:main"
+xr-u1-gateway = "xr_u1.serve.gateway.api:main"
+xr-u1-vllm-patch = "xr_u1.vllm.patch:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"xr_u1.data" = ["*.json"]
+"xr_u1.vllm" = ["patches/*.patch"]
+"xr_u1.serve" = ["web/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
