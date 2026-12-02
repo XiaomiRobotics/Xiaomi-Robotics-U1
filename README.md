@@ -6,7 +6,7 @@
 
 Xiaomi Robotics
 
-[![Paper](https://img.shields.io/badge/Paper-arXiv-b31b1b.svg)](https://arxiv.org/abs/XXXX.XXXXX)
+[![Paper](https://img.shields.io/badge/Paper-PDF-b31b1b.svg)](https://github.com/XiaomiRobotics/Xiaomi-Robotics-U1/blob/main/paper/Xiaomi-Robotics-U1-Technical-Report.pdf)
 [![Project Page](https://img.shields.io/badge/Project-Page-orange.svg)](https://robotics.xiaomi.com/xiaomi-robotics-u1.html)
 [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Models-yellow.svg)](https://huggingface.co/collections/XiaomiRobotics/xiaomi-robotics-u1)
 [![ModelScope](https://img.shields.io/badge/ModelScope-Models-624aff.svg)](https://modelscope.cn/collections/XiaomiRobotics/Xiaomi-Robotics-U1)
@@ -45,7 +45,7 @@ successor to [Xiaomi-Robotics-U0](https://github.com/XiaomiRobotics/Xiaomi-Robot
 
 ## News
 
-- **[2026-xx-xx]** Technical report, model weights, and inference, training, and serving code released.
+- **[2026-12-02]** Technical report, model weights, and inference, training, and serving code released.
 
 ## Contents
 
@@ -207,12 +207,10 @@ configs/  examples/  guides/  scripts/  tests/
 
 ```bibtex
 @misc{xiaomirobotics2026u1,
-  title         = {{Xiaomi-Robotics-U1}: Controllable Multi-View Generation and Editing for Embodied Intelligence},
-  author        = {Xiaomi Robotics},
-  year          = {2026},
-  eprint        = {XXXX.XXXXX},
-  archivePrefix = {arXiv},
-  url           = {https://arxiv.org/abs/XXXX.XXXXX}
+  title  = {{Xiaomi-Robotics-U1}: Controllable Multi-View Generation and Editing for Embodied Intelligence},
+  author = {Xiaomi Robotics},
+  year   = {2026},
+  note   = {Technical report}
 }
 ```
 
