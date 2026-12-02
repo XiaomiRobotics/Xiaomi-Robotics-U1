@@ -6,7 +6,7 @@
 
 Xiaomi Robotics
 
-[![Paper](https://img.shields.io/badge/Paper-PDF-b31b1b.svg)](https://github.com/XiaomiRobotics/Xiaomi-Robotics-U1/blob/main/paper/Xiaomi-Robotics-U1-Technical-Report.pdf)
+[![Paper](https://img.shields.io/badge/arXiv-2612.01730-b31b1b.svg)](https://arxiv.org/pdf/2612.01730)
 [![Project Page](https://img.shields.io/badge/Project-Page-orange.svg)](https://robotics.xiaomi.com/xiaomi-robotics-u1.html)
 [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Models-yellow.svg)](https://huggingface.co/collections/XiaomiRobotics/xiaomi-robotics-u1)
 [![ModelScope](https://img.shields.io/badge/ModelScope-Models-624aff.svg)](https://modelscope.cn/collections/XiaomiRobotics/Xiaomi-Robotics-U1)
@@ -206,11 +206,20 @@ configs/  examples/  guides/  scripts/  tests/
 ## Citation
 
 ```bibtex
-@misc{xiaomirobotics2026u1,
-  title  = {{Xiaomi-Robotics-U1}: Controllable Multi-View Generation and Editing for Embodied Intelligence},
-  author = {Xiaomi Robotics},
-  year   = {2026},
-  note   = {Technical report}
+@misc{li2026xiaomiroboticsu1controllablemultiviewgeneration,
+  title         = {Xiaomi-Robotics-U1: Controllable Multi-View Generation and Editing for Embodied Intelligence},
+  author        = {Xinghang Li and Jiahang Cao and Jun Guo and Jingen Qu and
+                   Jiaxi Song and Hang Lai and Qiwei Li and Long Qian and
+                   Yingbo Tang and Hongyu Yan and Xiaoshen Han and Xi Chen and
+                   Knagchen Lv and Yueze Wang and Zhengshen Zhang and Nan Sun and
+                   Jiayi Chen and Futeng Liu and Mengzhen Liu and Wanli Peng and
+                   Yunhong Wang and Caoyu Xia and Diyun Xiang and Hangjun Ye and
+                   Heng Qu and Huaping Liu and Tao Kong},
+  year          = {2026},
+  eprint        = {2612.01730},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.RO},
+  url           = {https://arxiv.org/abs/2612.01730}
 }
 ```
 
